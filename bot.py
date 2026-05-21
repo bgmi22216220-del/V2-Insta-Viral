@@ -32,14 +32,16 @@ APPROVAL_DAYS       = 28
 support_button_enabled: bool = True
 
 BUY_PREMIUM_MSG = (
-    "💎 *Aapki Premium Access Expire Ho Gayi!*\n\n"
-    "━━━━━━━━━━━━━━━━━━━━\n"
-    f"🚫 Aapke *{APPROVAL_DAYS} din* poore ho gaye hain.\n\n"
-    "🔓 *Premium Access Kaise Lein?*\n"
-    "👉 Admin se sampark karein aur apna subscription renew karein.\n\n"
-    f"📩 Admin: {ADMIN_USERNAME}\n"
-    "━━━━━━━━━━━━━━━━━━━━\n"
-    "✨ _Premium members ko unlimited access milta hai!_"
+    "╔══════════════════════╗\n"
+    "   💎  *PREMIUM EXPIRED*  💎\n"
+    "╚══════════════════════╝\n\n"
+    "⏰ Aapki premium membership khatam ho gayi hai.\n\n"
+    "┌─────────────────────┐\n"
+    "  🔑 *Access Renew Karo*\n"
+    "└─────────────────────┘\n"
+    "👉 Admin se contact karo aur subscription renew karo.\n\n"
+    f"📲 *Admin:* {ADMIN_USERNAME}\n\n"
+    "✨ _Premium members ko full unlimited access milta hai!_"
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -59,7 +61,8 @@ pool: asyncpg.Pool = None
 # ─── DB Init ───────────────────────────────────────────────────────────────────
 async def init_db():
     global pool
-    pool = await asyncpg.create_pool(DATABASE_URL, min_size=2, max_size=10, ssl="require", statement_cache_size=0)
+    pool = await asyncpg.create_pool(DATABASE_URL, min_size=3, max_size=15, ssl="require", statement_cache_size=0,
+                                     command_timeout=10)
     async with pool.acquire() as conn:
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS media (
@@ -138,16 +141,17 @@ async def set_bot_commands(bot: Bot):
         BotCommand("status", "📅 Apni expiry date dekho"),
     ]
     admin_commands = user_commands + [
-        BotCommand("stats",     "📊 Bot statistics"),
-        BotCommand("pending",   "⏳ Pending approval requests"),
-        BotCommand("approve",   "✅ User approve karo"),
-        BotCommand("reject",    "❌ User reject karo"),
-        BotCommand("ban",       "🚫 User ban karo"),
-        BotCommand("unban",     "🔓 User unban karo"),
-        BotCommand("banned",    "📋 Banned users list"),
-        BotCommand("expiring",  "⚠️ Expiring users (3 din mein)"),
-        BotCommand("broadcast", "📢 Sabko message bhejo"),
-        BotCommand("support",   "🆘 Support button on/off karo"),
+        BotCommand("stats",       "📊 Bot statistics"),
+        BotCommand("pending",     "⏳ Pending approval requests"),
+        BotCommand("approve",     "✅ User approve karo"),
+        BotCommand("reject",      "❌ User reject karo"),
+        BotCommand("giveaccess",  "🎁 Custom days ka access do"),
+        BotCommand("ban",         "🚫 User ban karo"),
+        BotCommand("unban",       "🔓 User unban karo"),
+        BotCommand("banned",      "📋 Banned users list"),
+        BotCommand("expiring",    "⚠️ Expiring users (3 din mein)"),
+        BotCommand("broadcast",   "📢 Sabko message bhejo"),
+        BotCommand("support",     "🆘 Support button on/off karo"),
     ]
     await bot.set_my_commands(user_commands, scope=BotCommandScopeAllPrivateChats())
     await bot.set_my_commands(admin_commands, scope=BotCommandScopeChat(chat_id=ADMIN_ID))
@@ -194,13 +198,13 @@ async def expiry_checker(bot: Bot):
                 expires_at = row["expires_at"]
                 exp_str    = expires_at.strftime('%d %b %Y')
                 msg = (
-                    f"⚠️ *Premium Expire Hone Wala Hai!*\n\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"📅 Aapka premium *{exp_str}* ko expire ho jayega.\n\n"
-                    f"🔓 Ab hi renew karo — admin se sampark karo:\n"
-                    f"📩 {ADMIN_USERNAME}\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"✨ _Access khatam hone se pehle renew karo!_"
+                    f"╔══════════════════════╗\n"
+                    f"   ⚠️  *EXPIRY WARNING*  ⚠️\n"
+                    f"╚══════════════════════╝\n\n"
+                    f"📅 Aapka premium *{exp_str}* ko expire ho jayega!\n\n"
+                    f"🔓 Abhi renew karo — warna access band ho jayega.\n"
+                    f"📲 *Admin:* {ADMIN_USERNAME}\n\n"
+                    f"⚡ _Access khatam hone se pehle renew karo!_"
                 )
                 try:
                     await bot.send_message(chat_id=uid, text=msg, parse_mode="Markdown")
@@ -287,8 +291,8 @@ async def reject_user(user_id: int):
 
 def approval_keyboard(user_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton(f"✅ Approve ({APPROVAL_DAYS} Days)", callback_data=f"approve_{user_id}"),
-        InlineKeyboardButton("❌ Reject",                          callback_data=f"reject_{user_id}"),
+        InlineKeyboardButton(f"✅ Approve ({APPROVAL_DAYS}d)", callback_data=f"approve_{user_id}"),
+        InlineKeyboardButton("❌ Reject",                      callback_data=f"reject_{user_id}"),
     ]])
 
 def ban_request_keyboard(user_id: int) -> InlineKeyboardMarkup:
@@ -313,19 +317,25 @@ async def register_user(user_id: int):
 
 async def get_next_media(user_id: int) -> dict | None:
     async with pool.acquire() as conn:
-        all_media = await conn.fetch("SELECT id, message_id, media_type FROM media ORDER BY id")
-        if not all_media:
-            return None
-        seen_ids = set(r["media_id"] for r in await conn.fetch("SELECT media_id FROM user_history WHERE user_id = $1", user_id))
-        unseen = [m for m in all_media if m["id"] not in seen_ids]
-        seen   = [m for m in all_media if m["id"] in seen_ids]
-        if unseen and (not seen or random.random() > REPEAT_CHANCE):
-            chosen = random.choice(unseen)
-        elif seen:
-            chosen = random.choice(seen)
-        else:
-            chosen = random.choice(all_media)
-        return dict(chosen)
+        # Single query: get all media with seen status — avoids two round-trips
+        rows = await conn.fetch("""
+            SELECT m.id, m.message_id, m.media_type,
+                   (uh.media_id IS NOT NULL) AS seen
+            FROM media m
+            LEFT JOIN user_history uh ON uh.media_id = m.id AND uh.user_id = $1
+            ORDER BY m.id
+        """, user_id)
+    if not rows:
+        return None
+    unseen = [r for r in rows if not r["seen"]]
+    seen   = [r for r in rows if r["seen"]]
+    if unseen and (not seen or random.random() > REPEAT_CHANCE):
+        chosen = random.choice(unseen)
+    elif seen:
+        chosen = random.choice(seen)
+    else:
+        chosen = random.choice(rows)
+    return dict(chosen)
 
 async def mark_seen(user_id: int, media_id: int):
     async with pool.acquire() as conn:
@@ -398,7 +408,7 @@ async def _copy_media(bot: Bot, chat_id: int, media: dict) -> "telegram.Message"
         chat_id=chat_id,
         from_chat_id=SOURCE_CHAT_ID,
         message_id=media["message_id"],
-        caption="⏱️ Auto Delete in 10 min",
+        caption="⏱️ _Auto delete in 10 min_ 🔥",
         reply_markup=media_keyboard(),
     )
 
@@ -473,6 +483,21 @@ async def deletion_loop(bot: Bot):
         await asyncio.sleep(30)
 
 
+async def fast_user_check(user_id: int) -> tuple[bool, bool]:
+    """Returns (is_banned, is_approved) in a single DB round-trip."""
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("""
+            SELECT u.is_approved,
+                   (b.user_id IS NOT NULL) AS banned
+            FROM users u
+            LEFT JOIN banned_users b ON b.user_id = u.user_id
+            WHERE u.user_id = $1
+        """, user_id)
+    if not row:
+        return False, False
+    return row["banned"], row["is_approved"]
+
+
 # ─── Ban Check ─────────────────────────────────────────────────────────────────
 async def check_ban(update: Update, ctx=None) -> bool:
     user_id  = update.effective_user.id
@@ -543,9 +568,21 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     expiry_line  = f"📅 Expiry: *{exp_date_str}* ({days_left} din baaki)\n" if days_left is not None else ""
 
     if pos:
-        welcome = f"👋 *Welcome Again!*\n\n{expiry_line}\nWohi se shuru kar rahe hain jahan chhoda tha ⬇️"
+        welcome = (
+            f"╔══════════════════════╗\n"
+            f"   👑  *WELCOME BACK!*  👑\n"
+            f"╚══════════════════════╝\n\n"
+            f"{expiry_line}"
+            f"⚡ Wohi se shuru kar rahe hain jahan chhoda tha ↓"
+        )
     else:
-        welcome = f"🎉 *Welcome!*\n\n{expiry_line}\n▶️ Next dabao aur enjoy karo!"
+        welcome = (
+            f"╔══════════════════════╗\n"
+            f"   🎉  *WELCOME!*  🎉\n"
+            f"╚══════════════════════╝\n\n"
+            f"{expiry_line}"
+            f"▶️ *Next* dabao aur enjoy karo! 🔥"
+        )
     await update.message.reply_text(welcome, parse_mode="Markdown")
 
     if pos and pos.get("current_media_id"):
@@ -584,13 +621,17 @@ async def status_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         delta     = expires_at - datetime.utcnow()
         days_left = max(0, delta.days)
         exp_str   = expires_at.strftime('%d %b %Y')
+        bar_filled = min(28, days_left)
+        bar = "█" * (bar_filled // 2) + "░" * (14 - bar_filled // 2)
         text = (
-            f"📊 *Aapka Premium Status*\n\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"✅ Status: *Active*\n"
-            f"📅 Expiry Date: *{exp_str}*\n"
-            f"⏳ Baaki Din: *{days_left} din*\n"
-            f"━━━━━━━━━━━━━━━━━━━━"
+            f"╔══════════════════════╗\n"
+            f"   💎  *PREMIUM STATUS*  💎\n"
+            f"╚══════════════════════╝\n\n"
+            f"👤 Status: ✅ *Active*\n"
+            f"📅 Expiry: *{exp_str}*\n"
+            f"⏳ Baaki: *{days_left} din*\n\n"
+            f"`[{bar}]`\n\n"
+            f"✨ _Unlimited access enjoy karo!_"
         )
     else:
         text = "✅ *Aapka account approved hai.*\n📅 Expiry: N/A"
@@ -636,11 +677,16 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     if data == "noop":
         return
-    if await check_ban(update):
-        return
-    if not await is_approved(user_id):
-        await query.answer("⏳ Aapki request abhi pending hai!", show_alert=True)
-        return
+
+    # Fast combined check — single DB query instead of two separate calls
+    if not (data.startswith("approve_") or data.startswith("reject_") or data.startswith("keepban_")):
+        banned, approved = await fast_user_check(user_id)
+        if banned:
+            await query.answer("🚫 Aap ban ho gaye hain! Admin se contact karein.", show_alert=True)
+            return
+        if not approved:
+            await query.answer("⏳ Aapki request abhi pending hai!", show_alert=True)
+            return
 
     await update_last_seen(user_id)
     pos              = await get_position(user_id)
@@ -704,14 +750,15 @@ async def stats_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         media_count    = await conn.fetchval("SELECT COUNT(*) FROM media")
         pending_count  = await conn.fetchval("SELECT COUNT(*) FROM users WHERE is_approved = FALSE AND is_rejected = FALSE")
     text = (
-        f"📊 *Bot Statistics*\n\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"👥 Total Joined: *{total_users}*\n"
-        f"✅ Approved Users: *{approved_count}*\n"
-        f"⏳ Pending Requests: *{pending_count}*\n"
-        f"🚫 Banned Users: *{banned_count}*\n"
-        f"🎬 Total Media in DB: *{media_count}*\n"
-        f"━━━━━━━━━━━━━━━━━━━━"
+        f"╔══════════════════════╗\n"
+        f"   📊  *BOT STATISTICS*  📊\n"
+        f"╚══════════════════════╝\n\n"
+        f"👥 Total Users:      *{total_users}*\n"
+        f"✅ Approved:         *{approved_count}*\n"
+        f"⏳ Pending:          *{pending_count}*\n"
+        f"🚫 Banned:           *{banned_count}*\n"
+        f"🎬 Media in DB:      *{media_count}*\n\n"
+        f"🤖 _Bot is running smoothly!_ ⚡"
     )
     await update.message.reply_text(text, parse_mode="Markdown")
 
@@ -921,6 +968,79 @@ async def approve_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         pass
 
 
+# ─── Admin: /giveaccess ────────────────────────────────────────────────────────
+async def giveaccess_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Usage: /giveaccess <user_id> <days>"""
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("⛔ Sirf admin use kar sakta hai.")
+        return
+    if len(ctx.args) < 2:
+        await update.message.reply_text(
+            "ℹ️ *Usage:* `/giveaccess <user_id> <days>`\n\n"
+            "📌 *Examples:*\n"
+            "`/giveaccess 123456789 7`   → 7 din\n"
+            "`/giveaccess 123456789 14`  → 14 din\n"
+            "`/giveaccess 123456789 30`  → 30 din",
+            parse_mode="Markdown"
+        )
+        return
+    try:
+        target_id = int(ctx.args[0])
+        days      = int(ctx.args[1])
+    except ValueError:
+        await update.message.reply_text("❌ Valid user ID aur days daalo.")
+        return
+    if days <= 0 or days > 3650:
+        await update.message.reply_text("❌ Days 1–3650 ke beech hona chahiye.")
+        return
+
+    async with pool.acquire() as conn:
+        # Upsert user if doesn't exist yet
+        await conn.execute("""
+            INSERT INTO users (user_id, joined_at, last_seen, is_active)
+            VALUES ($1, NOW(), NOW(), TRUE)
+            ON CONFLICT (user_id) DO NOTHING
+        """, target_id)
+        # Check existing expiry
+        row = await conn.fetchrow("SELECT expires_at FROM users WHERE user_id = $1", target_id)
+        existing = row["expires_at"] if row else None
+        # Stack on top of existing time if still valid, else from now
+        base    = existing if (existing and existing > datetime.utcnow()) else datetime.utcnow()
+        expires = base + timedelta(days=days)
+        await conn.execute("""
+            UPDATE users SET is_approved = TRUE, is_rejected = FALSE,
+            approved_at = NOW(), expires_at = $2 WHERE user_id = $1
+        """, target_id, expires)
+        await conn.execute("DELETE FROM banned_users WHERE user_id = $1", target_id)
+        await conn.execute("DELETE FROM expiry_notified WHERE user_id = $1", target_id)
+
+    exp_str = expires.strftime('%d %b %Y')
+    await update.message.reply_text(
+        f"╔══════════════════════╗\n"
+        f"   🎁  *ACCESS GRANTED*  🎁\n"
+        f"╚══════════════════════╝\n\n"
+        f"👤 User ID: `{target_id}`\n"
+        f"⏱️ Diya Gaya: *{days} din*\n"
+        f"📅 Expiry: *{exp_str}*",
+        parse_mode="Markdown"
+    )
+    try:
+        await ctx.bot.send_message(
+            chat_id=target_id,
+            text=(
+                f"╔══════════════════════╗\n"
+                f"   🎉  *ACCESS GRANTED!*  🎉\n"
+                f"╚══════════════════════╝\n\n"
+                f"🎁 Admin ne aapko *{days} din* ka access diya hai!\n"
+                f"📅 Expiry: *{exp_str}*\n\n"
+                f"▶️ /start dabao aur enjoy karo 🔥"
+            ),
+            parse_mode="Markdown"
+        )
+    except TelegramError:
+        pass
+
+
 # ─── Admin: /reject ────────────────────────────────────────────────────────────
 async def reject_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
@@ -1028,15 +1148,16 @@ def main():
     app.add_handler(CommandHandler("ban",       ban_cmd))
     app.add_handler(CommandHandler("unban",     unban_cmd))
     app.add_handler(CommandHandler("banned",    banned_list_cmd))
-    app.add_handler(CommandHandler("approve",   approve_cmd))
-    app.add_handler(CommandHandler("reject",    reject_cmd))
+    app.add_handler(CommandHandler("approve",     approve_cmd))
+    app.add_handler(CommandHandler("reject",      reject_cmd))
+    app.add_handler(CommandHandler("giveaccess",  giveaccess_cmd))
     app.add_handler(CommandHandler("pending",   pending_cmd))
     app.add_handler(CommandHandler("expiring",  expiring_cmd))
     app.add_handler(CommandHandler("support",   support_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(MessageHandler(filters.Chat(SOURCE_CHAT_ID) & (filters.VIDEO | filters.PHOTO), watcher))
     logger.info("🤖 Bot polling...")
-    app.run_polling(drop_pending_updates=True)
+    app.run_polling(drop_pending_updates=True, pool_timeout=30, read_timeout=10, write_timeout=10, connect_timeout=10)
 
 if __name__ == "__main__":
     main()
